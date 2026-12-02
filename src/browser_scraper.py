@@ -1,8 +1,8 @@
 """
 Browser-based web scraper for the Throwback Thursday page.
 
-All data (title, date/time, booking URL, movie detail URL) is extracted
-directly from the main listing page — no second navigation required.
+Extracts title, datetime, and movie URL from the main listing page, then
+navigates to the movie sub-page to retrieve the booking URL and location.
 
 Maintains full compatibility with the existing WebChecker interface and
 db.json database format.
@@ -16,7 +16,7 @@ from datetime import datetime
 import json
 import aiofiles
 
-from models import BrowserConfig, MovieData, ScrapingResult
+from models import BrowserConfig, MovieData
 from browser_automation import BrowserAutomationEngine, CookieConsentHandler, ContentExtractor
 from discord_notifier import DiscordNotifier
 from discord_webhook import DiscordEmbed
@@ -29,9 +29,9 @@ class BrowserWebChecker:
     """
     Browser-based scraper for the Throwback Thursday page.
 
-    Navigates to the main page once, handles the cookie consent dialog,
-    then extracts all movie data (title, datetime, booking URL, detail URL)
-    directly from the listing — no sub-page navigation needed.
+    Navigates to the main listing page, handles the cookie consent dialog,
+    extracts title/datetime/movie URL from the event card, then navigates
+    to the movie sub-page to retrieve location and booking URL.
     """
 
     def __init__(self, url: str, db_file_path: Path, headless: bool = True):
@@ -79,11 +79,11 @@ class BrowserWebChecker:
             logger.info(f"DB last changed:   {db_last_changed}")
 
             if db_last_changed is None or (
-                site_last_changed and site_last_changed > db_last_changed[:19]
+                site_last_changed and site_last_changed[:19] > db_last_changed[:19]
             ):
                 logger.info("Change detected — extracting movie data...")
 
-                # Extract everything from the main page (no sub-page needed)
+                # Extract from listing page, then sub-page for booking URL + location
                 movie_data = await self.content_extractor.extract_movie_data(page)
                 legacy = self._to_legacy_format(movie_data)
 

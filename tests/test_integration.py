@@ -119,33 +119,28 @@ class TestBrowserIntegration:
     async def test_full_scraping_workflow(self, test_url, browser_config):
         """Test the complete scraping workflow from start to finish."""
         async with BrowserAutomationEngine(browser_config) as engine:
-            # Navigate to page
             page = await engine.navigate_to_page(test_url)
             assert page.url == test_url
-            
-            # Handle consent
+
             consent_handler = CookieConsentHandler()
             consent_result = await consent_handler.handle_consent(page)
-            
-            # Wait for content to load
+
             extractor = ContentExtractor()
             await extractor.wait_for_content_load(page)
-            
-            # Extract movie data
+
             movie_data = await extractor.extract_movie_data(page)
-            
-            # Validate results
-            validation_result = await extractor.validate_extracted_data(movie_data)
-            
-            # The workflow should complete without errors
+
             assert movie_data is not None
-            assert validation_result is not None
-            
-            # Print results for manual verification
+            assert movie_data.title is not None, "Title should be extracted"
+            assert movie_data.screening_datetime is not None, "Datetime should be extracted"
+            assert movie_data.location is not None, "Location should be extracted"
+            assert movie_data.booking_url is not None, "Booking URL should be extracted"
+
             print(f"Consent handling: {consent_result.success}")
-            print(f"Data validation: {validation_result['is_valid']}")
-            print(f"Missing fields: {validation_result['missing_fields']}")
-            print(f"Warnings: {validation_result['warnings']}")
+            print(f"Title: {movie_data.title}")
+            print(f"Datetime: {movie_data.screening_datetime}")
+            print(f"Location: {movie_data.location}")
+            print(f"Booking URL: {movie_data.booking_url}")
     
     @pytest.mark.asyncio
     async def test_error_handling_with_invalid_url(self, browser_config):

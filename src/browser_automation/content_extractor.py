@@ -1,28 +1,36 @@
 """
 Content Extractor for the Throwback Thursday page.
 
-All data (title, date/time, booking URL, movie detail URL) lives in the
-listing on the main page — no second navigation needed.
+Page structure (from live inspection, 2026):
 
-Page structure (from live inspection):
-  <ul>
-    <li>
-      <time>28 maj 19.00</time>          ← screening date/time (text, no datetime attr)
-      <a href="/...">Throwback Thursday: "Stand by Me" ...</a>  ← title + movie URL
-      ...
-      <a href="https://bio.se/...">Köp biljett ...</a>          ← booking URL
-    </li>
-    ...  (may be multiple upcoming screenings)
-  </ul>
+LISTING PAGE (main URL):
+  The next screening lives inside a JS-rendered events widget:
+    <ul class="env-list env-cardholder-grid">
+      <li class="env-list__item env-card">
+        <a href="/upplevaochgora/.../throwbackthursday-movie.html" class="env-link env-card__body">
+          <h3 class="... env-ui-text-subheading">Throwback Thursday: "Title" (Year)</h3>
+          <span class="env-assistive-text">17 december 2026 19:00 till 21:00</span>
+          ...
+        </a>
+      </li>
+    </ul>
 
-The "Senast ändrad" (last changed) date is in:
-  <strong>Senast ändrad:</strong> <time>19 december, 2025</time>
-  — text content only, no datetime attribute.
+  The last-changed date is in:
+    <div class="sv-font-uppdaterad-info-ny">
+      <time datetime="2026-08-06T11:16:39+02:00">...</time>
+    </div>
+
+  NOTE: There is NO booking URL on the listing page.
+
+MOVIE SUB-PAGE (linked from the card):
+  <strong>Tid:</strong> <time datetime="2026-12-17T19:00:00+01:00">...</time>
+  <strong>Plats: </strong><a href="...">Borås Bio Röda Kvarn</a>
+  <a href="https://bio.se/...">Köp biljett</a>
 """
 
 import logging
 import re
-from typing import Optional
+from typing import Optional, Tuple
 from datetime import datetime
 
 from playwright.async_api import Page, TimeoutError as PlaywrightTimeoutError
@@ -31,12 +39,11 @@ import sys
 import os
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from models import MovieData, ExtractionConfig
+from models import MovieData
 
 
 logger = logging.getLogger(__name__)
 
-# Swedish month name → zero-padded month number
 SWEDISH_MONTHS = {
     'januari': '01', 'februari': '02', 'mars': '03', 'april': '04',
     'maj': '05', 'juni': '06', 'juli': '07', 'augusti': '08',
@@ -46,294 +53,254 @@ SWEDISH_MONTHS = {
 
 class ContentExtractor:
     """
-    Extracts movie information directly from the Throwback Thursday listing page.
+    Extracts movie data from the Throwback Thursday listing page and sub-page.
 
-    All required data is present on the main page inside a <ul> listing.
-    Each <li> represents one upcoming screening and contains:
-      - A <time> element with the date/time as text (e.g. "28 maj 19.00")
-      - A link to the movie detail page (title is the link text)
-      - A "Köp biljett" link pointing to bio.se (booking URL)
+    Flow:
+      1. From the listing page: get the first event card → title, movie_url, screening_datetime
+      2. Navigate to the movie sub-page: get location and booking URL
 
-    The first <li> is used (next upcoming screening).
+    The listing page uses a JS-rendered events widget with stable semantic classes
+    (env-list__item, env-card, env-ui-text-subheading, env-assistive-text).
+    The booking URL is only present on the sub-page.
     """
 
-    def __init__(self, config: Optional[ExtractionConfig] = None):
-        self.config = config or ExtractionConfig()
+    def __init__(self):
+        pass
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
     async def wait_for_content_load(self, page: Page) -> None:
-        """Wait for the page listing to be present in the DOM."""
+        """Wait for the events widget card to appear in the DOM."""
         try:
-            # The listing is server-rendered so domcontentloaded is enough,
-            # but we wait for the first <li> in the main content area to be safe.
-            await page.wait_for_selector('main li', timeout=10000)
-            logger.debug("Content loaded — listing <li> elements found")
+            await page.wait_for_selector('.env-card', timeout=15000)
+            logger.debug("Event card found — content loaded")
         except PlaywrightTimeoutError:
-            logger.warning("Timed out waiting for listing <li>; proceeding anyway")
+            logger.warning("Timed out waiting for .env-card; proceeding anyway")
 
     async def extract_movie_data(self, page: Page) -> MovieData:
         """
-        Extract all movie data from the first listing item on the main page.
-
-        Returns a MovieData instance. Fields that cannot be extracted are None.
+        Extract all movie data, navigating to the sub-page for booking URL and location.
+        Returns a MovieData instance; unextractable fields are None.
         """
-        logger.info("Extracting movie data from main page listing...")
+        logger.info("Extracting movie data...")
 
         movie_data = MovieData(
             extracted_at=datetime.now(),
             source_url=page.url,
         )
 
-        # Find all <li> elements in the main content listing
-        # The listing sits inside the main content area; we target the
-        # first <li> that contains a <time> element (the screening entry).
-        listing_items = await page.query_selector_all('main li')
+        # --- Step 1: listing page ---
+        title, movie_url, screening_datetime = await self._extract_from_listing(page)
+        movie_data.title = title
+        movie_data.movie_url = movie_url
+        movie_data.screening_datetime = screening_datetime
 
-        target_li = None
-        for li in listing_items:
-            time_el = await li.query_selector('time')
-            if time_el:
-                target_li = li
-                break
-
-        if not target_li:
-            logger.error("No listing <li> with a <time> element found on page")
-            return movie_data
-
-        # --- Title & movie detail URL ---
-        movie_data.title, movie_data.movie_url = await self._extract_title_and_url(
-            target_li, page
-        )
-
-        # --- Screening date/time ---
-        movie_data.screening_datetime = await self._extract_screening_datetime(target_li)
-
-        # --- Booking URL ---
-        movie_data.booking_url = await self._extract_booking_url(target_li)
-
-        # --- Location (hardcoded — always the same venue) ---
-        movie_data.location = "Borås Bio Röda Kvarn"
+        # --- Step 2: sub-page for location + booking URL ---
+        if movie_url:
+            location, booking_url = await self._extract_from_subpage(page, movie_url)
+            movie_data.location = location
+            movie_data.booking_url = booking_url
+        else:
+            logger.warning("No movie URL found — cannot fetch sub-page for booking URL")
 
         logger.info(
             f"Extraction complete — title={movie_data.title!r}, "
             f"datetime={movie_data.screening_datetime!r}, "
+            f"location={movie_data.location!r}, "
             f"booking={movie_data.booking_url!r}"
         )
         return movie_data
 
     async def extract_last_changed_date(self, page: Page) -> Optional[str]:
         """
-        Extract the 'Senast ändrad' (last changed) date from the page footer.
-
-        The element is:
-          <strong>Senast ändrad:</strong> <time>19 december, 2025</time>
-
-        Returns an ISO-format date string (YYYY-MM-DD) or None.
+        Return the datetime attribute from the first <time> inside
+        .sv-font-uppdaterad-info-ny, or None.
         """
         try:
-            # Find the <time> element that immediately follows "Senast ändrad:"
-            time_el = await page.query_selector('strong:has-text("Senast ändrad") + time, '
-                                                 'strong:has-text("Senast ändrad:") ~ time')
-            if not time_el:
-                # Broader fallback: find any <time> in the page footer area
-                time_el = await page.query_selector('.sv-font-uppdaterad-info-ny time')
-
-            if time_el:
-                # Try datetime attribute first (may not be present)
-                dt_attr = await time_el.get_attribute('datetime')
-                if dt_attr:
-                    return dt_attr
-
-                # Fall back to text content: "19 december, 2025"
-                text = await time_el.text_content()
-                if text:
-                    parsed = self._parse_swedish_date(text.strip())
-                    if parsed:
-                        return parsed
-
+            el = await page.query_selector('.sv-font-uppdaterad-info-ny time[datetime]')
+            if el:
+                return await el.get_attribute('datetime')
         except Exception as e:
-            logger.debug(f"Could not extract last changed date: {e}")
-
-        # Final fallback: use current timestamp so we always have a value
-        return datetime.now().isoformat()
+            logger.debug(f"Could not extract last-changed date: {e}")
+        return None
 
     # ------------------------------------------------------------------
-    # Private helpers
+    # Listing page extraction
     # ------------------------------------------------------------------
 
-    async def _extract_title_and_url(self, li, page: Page):
+    async def _extract_from_listing(
+        self, page: Page
+    ) -> Tuple[Optional[str], Optional[str], Optional[str]]:
         """
-        Extract the movie title and detail URL from the first non-booking link in the <li>.
+        Extract title, movie_url, and screening_datetime from the first event card.
 
-        The title link text looks like:
-          'Throwback Thursday: "Stand by Me" 40-årsjubileum (1986)'
+        The events widget renders cards as:
+          <li class="env-list__item env-card">
+            <a href="/path/to/movie" class="env-link env-card__body">
+              <h3 class="... env-ui-text-subheading">Throwback Thursday: "Title" (Year)</h3>
+              <span class="env-assistive-text">17 december 2026 19:00 till 21:00</span>
+            </a>
+          </li>
         """
         title = None
         movie_url = None
+        screening_datetime = None
 
         try:
-            # All <a> elements in the <li>
-            links = await li.query_selector_all('a[href]')
-            for link in links:
+            # The first card in the events widget
+            card = await page.query_selector('.env-list__item.env-card')
+            if not card:
+                # Fallback: any env-card
+                card = await page.query_selector('.env-card')
+            if not card:
+                logger.error("No event card found on listing page")
+                return title, movie_url, screening_datetime
+
+            # Movie URL — the card body link
+            link = await card.query_selector('a[href]')
+            if link:
                 href = await link.get_attribute('href')
-                text = await link.text_content()
+                if href:
+                    if href.startswith('/'):
+                        base = 'https://www.boras.se'
+                        movie_url = base + href
+                    elif href.startswith('http'):
+                        movie_url = href
+                    logger.debug(f"Movie URL: {movie_url}")
 
-                if not href or not text:
-                    continue
+            # Title — the subheading inside the card
+            heading = await card.query_selector('.env-ui-text-subheading')
+            if heading:
+                raw = (await heading.text_content() or '').strip()
+                title = self._clean_title(raw)
+                logger.debug(f"Title: {title!r}")
 
-                # Skip the booking link (points to bio.se or contains "Köp")
-                if 'bio.se' in href or 'köp' in text.lower() or 'biljett' in text.lower():
-                    continue
+            # Screening datetime — the assistive text span has the full text
+            # e.g. "17 december 2026 19:00 till 21:00"
+            assistive = await card.query_selector('.env-assistive-text')
+            if assistive:
+                text = (await assistive.text_content() or '').strip()
+                screening_datetime = self._parse_swedish_datetime_long(text)
+                logger.debug(f"Screening datetime from assistive text: {screening_datetime!r}")
 
-                # Skip venue/location links
-                if 'borasbiorodakvarn' in href and 'throwback' not in href:
-                    continue
+        except Exception as e:
+            logger.warning(f"Error extracting from listing page: {e}")
 
-                raw_title = text.strip()
-                title = self._clean_title(raw_title)
+        return title, movie_url, screening_datetime
 
-                # Build absolute URL
-                if href.startswith('/'):
-                    base = f"{page.url.split('/')[0]}//{page.url.split('/')[2]}"
-                    movie_url = base + href
-                elif href.startswith('http'):
-                    movie_url = href
+    # ------------------------------------------------------------------
+    # Sub-page extraction
+    # ------------------------------------------------------------------
+
+    async def _extract_from_subpage(
+        self, page: Page, movie_url: str
+    ) -> Tuple[Optional[str], Optional[str]]:
+        """
+        Navigate to the movie sub-page and extract location and booking URL.
+
+        Sub-page structure:
+          <strong>Tid:</strong> <time datetime="2026-12-17T19:00:00+01:00">...</time>
+          <strong>Plats: </strong><a href="...">Borås Bio Röda Kvarn</a>
+          <a href="https://bio.se/...">Köp biljett</a>
+        """
+        location = None
+        booking_url = None
+
+        try:
+            logger.info(f"Navigating to sub-page: {movie_url}")
+            # Two attempts with a short pause between — boras.se can be slow
+            for attempt in range(2):
+                try:
+                    await page.goto(movie_url, wait_until='domcontentloaded', timeout=45000)
+                    break
+                except PlaywrightTimeoutError:
+                    if attempt == 0:
+                        logger.warning("Sub-page load timed out, retrying...")
+                        await page.wait_for_timeout(2000)
+                    else:
+                        raise
+
+            # Location — text after "Plats:" label
+            location_el = await page.query_selector('strong:has-text("Plats:")')
+            if location_el:
+                # Try sibling <a> first (location is now a link)
+                next_a = await page.evaluate(
+                    '(el) => el.nextElementSibling?.tagName === "A" ? el.nextElementSibling.textContent : null',
+                    location_el
+                )
+                if next_a:
+                    location = next_a.strip()
                 else:
-                    movie_url = '/'.join(page.url.split('/')[:-1]) + '/' + href
+                    # Fall back to next text node
+                    location = await page.evaluate(
+                        '(el) => el.nextSibling?.textContent?.trim() || null',
+                        location_el
+                    )
+            if not location:
+                location = "Borås Bio Röda Kvarn"
+            logger.debug(f"Location: {location!r}")
 
-                logger.debug(f"Title link found: {title!r} → {movie_url}")
-                break
-
-        except Exception as e:
-            logger.warning(f"Error extracting title/URL: {e}")
-
-        return title, movie_url
-
-    async def _extract_screening_datetime(self, li) -> Optional[str]:
-        """
-        Extract screening date/time from the <time> element inside the <li>.
-
-        The text content is like "28 maj 19.00" — no datetime attribute.
-        Returns a normalised string like "2026-05-28 19:00".
-        """
-        try:
-            time_el = await li.query_selector('time')
-            if time_el:
-                # Try datetime attribute first
-                dt_attr = await time_el.get_attribute('datetime')
-                if dt_attr:
-                    try:
-                        dt = datetime.fromisoformat(dt_attr.replace('Z', '+00:00'))
-                        return dt.strftime('%Y-%m-%d %H:%M')
-                    except ValueError:
-                        pass
-
-                # Parse text content: "28 maj 19.00"
-                text = await time_el.text_content()
-                if text:
-                    parsed = self._parse_swedish_datetime(text.strip())
-                    if parsed:
-                        return parsed
+            # Booking URL — "Köp biljett" link
+            booking_el = await page.query_selector('a:has-text("Köp biljett")')
+            if booking_el:
+                booking_url = await booking_el.get_attribute('href')
+                logger.debug(f"Booking URL: {booking_url!r}")
 
         except Exception as e:
-            logger.warning(f"Error extracting screening datetime: {e}")
+            logger.warning(f"Error extracting from sub-page {movie_url}: {e}")
 
-        return None
+        return location, booking_url
 
-    async def _extract_booking_url(self, li) -> Optional[str]:
-        """
-        Extract the booking URL — the link to bio.se or the "Köp biljett" link.
-        """
-        try:
-            links = await li.query_selector_all('a[href]')
-            for link in links:
-                href = await link.get_attribute('href')
-                text = (await link.text_content() or '').lower()
-
-                if not href:
-                    continue
-
-                if 'bio.se' in href or 'köp' in text or 'biljett' in text:
-                    logger.debug(f"Booking URL found: {href}")
-                    return href
-
-        except Exception as e:
-            logger.warning(f"Error extracting booking URL: {e}")
-
-        return None
+    # ------------------------------------------------------------------
+    # Text parsing helpers
+    # ------------------------------------------------------------------
 
     def _clean_title(self, raw: str) -> Optional[str]:
         """
-        Clean the raw link text into a plain movie title.
+        Convert raw card heading text to a plain movie title with year.
 
-        Handles formats like:
-          'Throwback Thursday: "Stand by Me" 40-årsjubileum (1986)'
+        Input examples:
+          'Throwback Thursday: "Lethal Weapon – Dödligt vapen" (1987)'
           'Throwback Thursday: Dirty Harry (1971)'
-          '"Dirty Harry"'
+        Output examples:
+          'Lethal Weapon – Dödligt vapen (1987)'
+          'Dirty Harry (1971)'
         """
         if not raw:
             return None
 
-        # Strip leading/trailing whitespace and normalise internal spaces
         text = re.sub(r'\s+', ' ', raw).strip()
-
         # Remove "Throwback Thursday: " prefix
         text = re.sub(r'^Throwback Thursday:\s*', '', text, flags=re.IGNORECASE).strip()
+        # Remove anniversary suffixes like "40-årsjubileum"
+        text = re.sub(r'\s+\d+-årsjubileum\b', '', text, flags=re.IGNORECASE).strip()
+        # Strip surrounding quotes from the title part (before the year)
+        text = re.sub(r'^"(.+)"(\s*\(\d{4}\))?$', lambda m: m.group(1) + (m.group(2) or ''), text).strip()
 
-        # Remove anniversary/jubileum suffixes like "40-årsjubileum"
-        text = re.sub(r'\s+\d+-årsjubileum', '', text, flags=re.IGNORECASE).strip()
-
-        # Extract year in parentheses if present, then remove it from title
-        year_match = re.search(r'\((\d{4})\)', text)
-        year = year_match.group(1) if year_match else None
-        text = re.sub(r'\s*\(\d{4}\)\s*', '', text).strip()
-
-        # Strip surrounding quotes from title
-        text = text.strip('"').strip("'").strip()
-
-        if year and text:
-            return f"{text} ({year})"
         return text or None
 
-    def _parse_swedish_datetime(self, text: str) -> Optional[str]:
+    def _parse_swedish_datetime_long(self, text: str) -> Optional[str]:
         """
-        Parse a Swedish date/time string like "28 maj 19.00" into "YYYY-MM-DD HH:MM".
-
-        Assumes the current or next year when no year is present.
+        Parse the assistive text datetime: "17 december 2026 19:00 till 21:00"
+        Returns "2026-12-17 19:00".
         """
-        # Pattern: "28 maj 19.00" or "28 maj kl. 19.00" or "28 maj kl 19.00"
-        pattern = r'(\d{1,2})\s+([a-zåäö]+)(?:\s+kl\.?\s*)?(\d{1,2})[.:](\d{2})'
+        pattern = r'(\d{1,2})\s+([a-zåäö]+)\s+(\d{4})\s+(\d{1,2}):(\d{2})'
         match = re.search(pattern, text.lower())
         if not match:
             return None
 
-        day, month_name, hour, minute = match.groups()
+        day, month_name, year, hour, minute = match.groups()
         month = SWEDISH_MONTHS.get(month_name)
         if not month:
             return None
-
-        # Pick the year: if the date has already passed this year, use next year
-        now = datetime.now()
-        year = now.year
-        try:
-            candidate = datetime(year, int(month), int(day))
-            if candidate < now:
-                year += 1
-        except ValueError:
-            pass
 
         return f"{year}-{month}-{day.zfill(2)} {hour.zfill(2)}:{minute}"
 
     def _parse_swedish_date(self, text: str) -> Optional[str]:
         """
-        Parse a Swedish date string like "19 december, 2025" into an ISO datetime string.
-
-        Returns "YYYY-MM-DDT23:59:59" so that a same-day stored timestamp
-        (e.g. "2025-12-19T09:06:47+01:00") compares as less-than this value,
-        correctly triggering a re-check.
+        Parse "19 december, 2025" → "2025-12-19T23:59:59".
         """
         pattern = r'(\d{1,2})\s+([a-zåäö]+),?\s+(\d{4})'
         match = re.search(pattern, text.lower())

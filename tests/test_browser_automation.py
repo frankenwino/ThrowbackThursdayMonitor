@@ -10,7 +10,7 @@ import asyncio
 from unittest.mock import Mock, AsyncMock, patch
 from hypothesis import given, strategies as st
 
-from src.models import BrowserConfig, ConsentResult, MovieData, ScrapingResult
+from src.models import BrowserConfig, ConsentResult, MovieData
 from src.browser_automation.browser_engine import BrowserAutomationEngine
 
 
@@ -43,7 +43,7 @@ class TestBrowserAutomationEngine:
         """Test browser configuration has sensible defaults."""
         config = BrowserConfig()
         assert config.headless is True
-        assert config.timeout_page_load == 30000
+        assert config.timeout_page_load == 45000
         assert config.timeout_element_wait == 10000
         assert config.viewport_width == 1920
         assert config.viewport_height == 1080
@@ -101,15 +101,6 @@ class TestDataModels:
         assert result.dialog_detected is True
         assert result.timeout_occurred is False
         assert result.error_message is None
-    
-    def test_scraping_result_post_init(self):
-        """Test ScrapingResult post-initialization."""
-        result = ScrapingResult(success=True)
-        
-        assert result.success is True
-        assert result.extraction_errors == []
-        assert result.performance_metrics == {}
-        assert result.browser_errors == []
     
     @given(
         success=st.booleans(),

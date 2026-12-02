@@ -119,41 +119,51 @@ class BrowserAutomationEngine:
     
     async def navigate_to_page(self, url: str) -> Page:
         """
-        Navigates to target URL with proper error handling.
-        
+        Navigates to target URL with retry on timeout.
+
         Args:
             url: Target URL to navigate to
-            
+
         Returns:
             Page: Playwright page instance
-            
+
         Raises:
             RuntimeError: If navigation fails or context not created
         """
         if not self.context:
             raise RuntimeError("Browser context must be created before navigation")
-            
-        try:
-            logger.info(f"Navigating to: {url}")
-            
-            page = await self.context.new_page()
-            
-            # Set timeouts
-            page.set_default_timeout(self.config.timeout_element_wait)
-            page.set_default_navigation_timeout(self.config.timeout_page_load)
-            
-            # Navigate to URL
-            response = await page.goto(url, wait_until='domcontentloaded')
-            
-            if not response or response.status >= 400:
-                raise RuntimeError(f"Navigation failed with status: {response.status if response else 'No response'}")
-            
-            logger.info(f"Successfully navigated to: {url}")
-            return page
-            
-        except Exception as e:
-            logger.error(f"Navigation to {url} failed: {e}")
-            raise RuntimeError(f"Navigation failed: {e}")
+
+        page = await self.context.new_page()
+        page.set_default_timeout(self.config.timeout_element_wait)
+        page.set_default_navigation_timeout(self.config.timeout_page_load)
+
+        from playwright.async_api import TimeoutError as PlaywrightTimeoutError
+
+        for attempt in range(2):
+            try:
+                logger.info(f"Navigating to: {url} (attempt {attempt + 1})")
+                response = await page.goto(url, wait_until='domcontentloaded')
+
+                if not response or response.status >= 400:
+                    raise RuntimeError(
+                        f"Navigation failed with status: "
+                        f"{response.status if response else 'No response'}"
+                    )
+
+                logger.info(f"Successfully navigated to: {url}")
+                return page
+
+            except PlaywrightTimeoutError:
+                if attempt == 0:
+                    logger.warning(f"Navigation to {url} timed out, retrying in 3s...")
+                    await page.wait_for_timeout(3000)
+                else:
+                    raise RuntimeError(f"Navigation failed: timed out after 2 attempts — {url}")
+            except RuntimeError:
+                raise
+            except Exception as e:
+                logger.error(f"Navigation to {url} failed: {e}")
+                raise RuntimeError(f"Navigation failed: {e}")
     
     async def _setup_resource_blocking(self):
         """Set up resource blocking for improved performance."""

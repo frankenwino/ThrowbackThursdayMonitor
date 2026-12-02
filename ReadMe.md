@@ -43,7 +43,7 @@ pip install -r requirements.txt
 4. Install Playwright browsers:
 
 ```bash
-playwright install chromium
+python3 -m playwright install chromium
 ```
 
 ## Configuration
@@ -70,7 +70,7 @@ HEADLESS_BROWSER=true
 # Optional: check interval in seconds — informational only, not used by the script (default: 3600)
 CHECK_INTERVAL=3600
 
-# Optional: logging verbosity (default: INFO)
+# Optional: logging verbosity — note: currently has no effect without a logging.basicConfig() call in main.py
 LOG_LEVEL=INFO
 ```
 
@@ -100,7 +100,7 @@ The scraper will:
 Run tests:
 
 ```bash
-pytest tests/
+python3 -m pytest tests/
 ```
 
 Run with visible browser (for debugging):
@@ -158,6 +158,10 @@ If you encounter browser-related errors:
 1. The website structure may have changed
 2. Check logs for specific extraction errors
 3. Run in non-headless mode to see what's happening
+4. Run `debug_page.py` from the repo root for a quick DOM inspection:
+   ```bash
+   python3 debug_page.py
+   ```
 
 ## Architecture
 
